@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>電子メール送信プロセス可視化アプリ（ステップ実行版）</title>
+    <style>
+        :root {
+            --server-color: #d0e8f2;
+            --error-color: #ffcccc;
+            --border-color: #ff0000;
+        }
+        body { font-family: 'Helvetica Neue', Arial, sans-serif; margin: 20px; background-color: #f0f2f5; color: #333; }
+        h1 { text-align: center; color: #444; }
+        .container { max-width: 900px; margin: 0 auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 6px 15px rgba(0,0,0,0.1); }
+        
+        /* 操作パネルのレイアウト */
+        .controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 30px; border-bottom: 2px solid #eee; padding-bottom: 20px; }
+        .scenario-btn { padding: 12px; text-align: left; font-size: 16px; cursor: pointer; border: 2px solid #ccc; border-radius: 6px; background-color: #f8f9fa; color: #333; transition: all 0.2s; font-weight: normal; }
+        .scenario-btn:hover:not(:disabled) { background-color: #e2e6ea; border-color: #adb5bd; }
+        
+        /* 選択されたシナリオのスタイル */
+        .scenario-btn.selected { background-color: #e7f1ff; border-color: #0d6efd; color: #004085; font-weight: bold; box-shadow: 0 0 8px rgba(13, 110, 253, 0.3); }
+        .scenario-btn:disabled:not(.selected) { opacity: 0.5; cursor: not-allowed; }
+        
+        /* 【追加】メールアドレスを強調するスタイル */
+        .email-highlight {
+            font-size: 1.25em; /* フォントサイズを大きく */
+            font-weight: bold;
+            font-family: 'Consolas', 'Monaco', monospace; /* 等幅フォントでつづりの違いを分かりやすく */
+            color: #d9534f; /* 少し赤みを入れて目立たせる（エラーの場合） */
+            margin-left: 5px;
+        }
+        /* 成功パターンのアドレスは青系にする */
+        .scenario-btn:first-of-type .email-highlight {
+            color: #28a745;
+        }
+        .scenario-btn.selected .email-highlight {
+            color: #004085; /* 選択時はボタンの色に合わせる */
+        }
+
+        /* 進行制御エリア */
+        .progress-controls { display: flex; gap: 15px; justify-content: center; margin-bottom: 20px; padding: 15px; background: #eef; border-radius: 8px; align-items: center; }
+        
+        /* 次へ進むボタンのアニメーション */
+        @keyframes pulse-green {
+            0% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0.7); }
+            70% { box-shadow: 0 0 0 10px rgba(40, 167, 69, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0); }
+        }
+        #btn-next { padding: 12px 30px; font-size: 18px; font-weight: bold; background-color: #28a745; color: white; border: none; border-radius: 6px; cursor: pointer; transition: background 0.3s; }
+        #btn-next:hover:not(:disabled) { background-color: #218838; }
+        #btn-next:disabled { background-color: #ccc; cursor: not-allowed; }
+        #btn-next.highlight { animation: pulse-green 1.5s infinite; background-color: #218838; }
+
+        #btn-reset { padding: 10px 20px; font-size: 16px; background-color: #dc3545; color: white; border: none; border-radius: 6px; cursor: pointer; }
+        #btn-reset:hover:not(:disabled) { background-color: #c82333; }
+        #btn-reset:disabled { background-color: #e4a1a8; cursor: not-allowed; }
+
+        /* ネットワーク図のスタイル */
+        .network-diagram { display: flex; justify-content: space-between; align-items: flex-start; position: relative; margin: 30px 0; padding: 40px 20px; background: #fff; border-radius: 12px; border: 1px solid #ddd; }
+        .node { width: 140px; padding: 15px 10px; text-align: center; background: #fff; border: 3px solid #666; border-radius: 10px; z-index: 2; position: relative; font-weight: bold; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100px; }
+        .node small { font-weight: normal; color: #555; margin-top: 5px; font-size: 0.9em; word-break: break-all; }
+        
+        /* サーバアイコン（SVG） */
+        .server-icon { width: 60px; height: 60px; margin-bottom: 10px; fill: var(--server-color); stroke: #555; stroke-width: 2; }
+        .node.error .server-icon { fill: var(--error-color); stroke: var(--border-color); }
+        .node.error { background: var(--error-color); border-color: var(--border-color); }
+
+        /* 矢印（簡略化） */
+        .line { position: absolute; top: 50%; left: 12%; right: 12%; height: 4px; background: #bbb; z-index: 1; transform: translateY(-50%); }
+        
+        /* メール（封筒）のスタイル */
+        #envelope { position: absolute; font-size: 40px; transition: all 0.8s cubic-bezier(0.25, 0.8, 0.25, 1); z-index: 3; opacity: 0; pointer-events: none; filter: drop-shadow(0 4px 4px rgba(0,0,0,0.2)); }
+        
+        /* ログ表示エリア */
+        h2 { margin-bottom: 10px; }
+        #log-area { 
+            background: #282c34; 
+            color: #abb2bf; 
+            padding: 20px; 
+            border-radius: 8px; 
+            height: 200px; /* 【変更】高さを300pxから200pxに縮小 */
+            overflow-y: auto; 
+            font-family: 'Consolas', 'Monaco', monospace; 
+            line-height: 1.6; 
+            font-size: 18px; 
+            border: 3px solid #444; 
+        }
+        .log-error { color: #ff6b6b; font-weight: bold; }
+        .log-success { color: #51cf66; font-weight: bold; }
+        .log-step { color: #61afef; font-weight: bold; margin-right: 10px; }
+        .log-system { color: #e5c07b; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>電子メール送信プロセス シミュレーター</h1>
+
+    <div class="controls">
+        <h3>1. シナリオ選択</h3>
+        <button class="scenario-btn" onclick="initSimulation('success', this)">送信成功パターン <span class="email-highlight">(shinobu@example.ed.jp)</span></button>
+        <button class="scenario-btn" onclick="initSimulation('error-a', this)">[あ] ユーザ名間違い <span class="email-highlight">(sinobu@example.ed.jp)</span></button>
+        <button class="scenario-btn" onclick="initSimulation('error-b', this)">[い] ドメイン名記述順序の間違い <span class="email-highlight">(example.ed.jp@sinobu)</span></button>
+        <button class="scenario-btn" onclick="initSimulation('error-c', this)">[う] ドメイン名のつづりの間違い <span class="email-highlight">(sinobu@exmple.ed.jp)</span></button>
+        <button class="scenario-btn" onclick="initSimulation('error-other1', this)">[他] サーバB ダウン（通信タイムアウト）</button>
+        <button class="scenario-btn" onclick="initSimulation('error-other2', this)">[他] 受信トレイ容量オーバー</button>
+    </div>
+
+    <div class="progress-controls">
+        <button id="btn-reset" onclick="resetAll()" disabled>リセット</button>
+        <button id="btn-next" onclick="nextStep()" disabled>▶ 次へ進む（ステップ実行）</button>
+        <span id="step-indicator" style="font-weight: bold; min-width: 100px; text-align: center;">未開始</span>
+    </div>
+
+    <div class="network-diagram" id="diagram">
+        <div class="line"></div>
+        
+        <div class="node" id="node-sender">
+            <div>👤 カオルさん</div>
+            <small>kaoru@example.ac.jp<br>(送信端末)</small>
+        </div>
+
+        <div class="node" id="node-serverA">
+            <svg class="server-icon" viewBox="0 0 24 24">
+                <path d="M4 4h16v16H4z" fill="none"/>
+                <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h16v12zM6 10h2v2H6zm0 4h2v2H6zm4-4h8v2h-8zm0 4h8v2h-8z"/>
+            </svg>
+            <div>送信側<br>メールサーバA</div>
+            <small>example.ac.jp</small>
+        </div>
+
+        <div class="node" id="node-serverB">
+            <svg class="server-icon" viewBox="0 0 24 24">
+                <path d="M4 4h16v16H4z" fill="none"/>
+                <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h16v12zM6 10h2v2H6zm0 4h2v2H6zm4-4h8v2h-8zm0 4h8v2h-8z"/>
+            </svg>
+            <div>受信側<br>メールサーバB</div>
+            <small>example.ed.jp</small>
+        </div>
+
+        <div class="node" id="node-receiver">
+            <div>👤 シノブさん</div>
+            <small>shinobu@example.ed.jp<br>(受信端末)</small>
+        </div>
+        
+        <div id="envelope">✉️</div>
+    </div>
+
+    <h2>実行ログ</h2>
+    <div id="log-area"></div>
+</div>
+
+<script>
+    // --- グローバル変数と状態管理 ---
+    let currentScenario = null;
+    let currentStepIndex = -1;
+    let simulationSteps = [];
+    const envelope = document.getElementById('envelope');
+    const btnNext = document.getElementById('btn-next');
+    const btnReset = document.getElementById('btn-reset');
+    const stepIndicator = document.getElementById('step-indicator');
+
+    // --- シナリオ定義 (各ステップの動作を設定) ---
+    const scenarios = {
+        'success': [
+            { target: 'node-sender', log: '【送信準備】カオルさんがメールを作成。宛先: shinobu@example.ed.jp' },
+            { target: 'node-serverA', log: "サーバAがメールを受付。宛先ドメイン 'example.ed.jp' のIPアドレスをDNSに問い合わせて取得。" },
+            { target: 'node-serverB', log: "サーバBがメールを受信。ユーザ名 'shinobu' が存在するか確認し、メールボックスへ保存。" },
+            { target: 'node-receiver', log: "シノブさんの端末がサーバBから新着メールを受信完了！", logType: 'success', isFinal: true }
+        ],
+        'error-a': [
+            { target: 'node-sender', log: '【送信準備】宛先: sinobu@example.ed.jp (※ユーザ名間違い)' },
+            { target: 'node-serverA', log: "サーバAが受付。ドメイン 'example.ed.jp' のIPアドレスをDNSから取得し、転送。" },
+            { target: 'node-serverB', log: "サーバBが受信。エラー検出！ユーザ名 'sinobu' は存在しません。", logType: 'error', errorNode: 'node-serverB' },
+            { target: 'node-sender', log: "サーバBがエラー通知（バウンスメール）を送信元へ返送。", logType: 'error', isFinal: true }
+        ],
+        'error-b': [
+            { target: 'node-sender', log: '【送信準備】宛先: example.ed.jp@sinobu (※@の位置間違い)' },
+            { target: 'node-serverA', log: "サーバAが受付。エラー検出！'@'より後ろのドメイン名 'sinobu' は存在しないか、形式が不正です。", logType: 'error', errorNode: 'node-serverA' },
+            { target: 'node-sender', log: "サーバAが直ちにエラーを送信元へ通知。", logType: 'error', isFinal: true }
+        ],
+        'error-c': [
+            { target: 'node-sender', log: '【送信準備】宛先: sinobu@exmple.ed.jp (※ドメイン名つづり間違い)' },
+            { target: 'node-serverA', log: "サーバAが受付。エラー検出！ドメイン名 'exmple.ed.jp' をDNSに問い合わせましたが、見つかりません。", logType: 'error', errorNode: 'node-serverA' },
+            { target: 'node-sender', log: "サーバAが宛先不明エラーを送信元へ通知。", logType: 'error', isFinal: true }
+        ],
+        'error-other1': [
+             { target: 'node-sender', log: '【送信準備】宛先: shinobu@example.ed.jp' },
+             { target: 'node-serverA', log: "サーバAが受付。ドメイン 'example.ed.jp' のIPアドレスを取得し、接続を試行中..." },
+             { target: 'node-serverA', log: "サーバA：エラー検出！接続タイムアウト。サーバBからの応答がありません。", logType: 'error', errorNode: 'node-serverA' },
+             { target: 'node-sender', log: "一定時間再試行後、サーバAが送信失敗をカオルさんに通知。", logType: 'error', isFinal: true }
+        ],
+        'error-other2': [
+            { target: 'node-sender', log: '【送信準備】宛先: shinobu@example.ed.jp' },
+            { target: 'node-serverA', log: "サーバAが受付。IPアドレスを取得し、サーバBへ転送。" },
+            { target: 'node-serverB', log: "サーバBが受信。エラー検出！ユーザ 'shinobu' のメールボックスが満杯です。", logType: 'error', errorNode: 'node-serverB' },
+            { target: 'node-sender', log: "サーバBが「受信トレイ容量オーバー」のエラーを返送。", logType: 'error', isFinal: true }
+        ]
+    };
+
+    // --- ユーティリティ関数 ---
+    function logMessage(stepPrefix, message, type = 'normal') {
+        const logArea = document.getElementById('log-area');
+        const div = document.createElement('div');
+        div.style.marginBottom = '8px';
+        
+        const stepSpan = document.createElement('span');
+        if (type === 'system') {
+            stepSpan.className = 'log-system';
+            stepSpan.textContent = `[${stepPrefix}]`;
+        } else {
+            stepSpan.className = 'log-step';
+            stepSpan.textContent = `[Step ${stepPrefix}]`;
+        }
+        
+        const msgSpan = document.createElement('span');
+        msgSpan.innerHTML = message;
+        if (type === 'error') msgSpan.className = 'log-error';
+        if (type === 'success') msgSpan.className = 'log-success';
+        if (type === 'system') msgSpan.className = 'log-system';
+        
+        div.appendChild(stepSpan);
+        div.appendChild(msgSpan);
+        logArea.appendChild(div);
+        logArea.scrollTop = logArea.scrollHeight;
+    }
+
+    // 封筒をターゲットノードの位置へ移動する関数
+    function moveEnvelope(targetNodeId) {
+        return new Promise(resolve => {
+            const targetNode = document.getElementById(targetNodeId);
+            const targetRect = targetNode.getBoundingClientRect();
+            const diagramRect = document.getElementById('diagram').getBoundingClientRect();
+            
+            const offset = 20; 
+            const left = targetRect.left - diagramRect.left + (targetRect.width / 2) - offset;
+            const top = targetRect.top - diagramRect.top + (targetRect.height / 2) - offset;
+
+            envelope.style.opacity = 1;
+            envelope.style.transform = `translate(${left}px, ${top}px)`;
+            
+            setTimeout(resolve, 800); 
+        });
+    }
+
+    // --- メイン制御 ---
+    function initSimulation(type, btnElement) {
+        resetAll(); 
+        
+        document.querySelectorAll('.scenario-btn').forEach(btn => {
+            btn.classList.remove('selected');
+            btn.disabled = true;
+        });
+        btnElement.classList.add('selected');
+        btnElement.disabled = false;
+        
+        currentScenario = type;
+        simulationSteps = scenarios[type];
+        currentStepIndex = -1; 
+        
+        btnNext.disabled = false;
+        btnNext.classList.add('highlight');
+        btnReset.disabled = false;
+        
+        envelope.style.transition = 'none';
+        envelope.style.opacity = 0;
+        const targetNode = document.getElementById('node-sender');
+        const targetRect = targetNode.getBoundingClientRect();
+        const diagramRect = document.getElementById('diagram').getBoundingClientRect();
+        envelope.style.transform = `translate(${targetRect.left - diagramRect.left + (targetRect.width / 2) - 20}px, ${targetRect.top - diagramRect.top + (targetRect.height / 2) - 20}px)`;
+
+        setTimeout(() => {
+            envelope.style.transition = 'all 0.8s cubic-bezier(0.25, 0.8, 0.25, 1)';
+        }, 50);
+
+        logMessage('System', 'シナリオを選択しました。「▶ 次へ進む」ボタンをクリックして開始してください。', 'system');
+        stepIndicator.textContent = "準備完了";
+    }
+
+    async function nextStep() {
+        btnNext.classList.remove('highlight');
+        btnNext.disabled = true;
+        btnReset.disabled = true;
+        
+        currentStepIndex++;
+        
+        if (currentStepIndex < simulationSteps.length) {
+            const stepData = simulationSteps[currentStepIndex];
+            stepIndicator.textContent = `Step ${currentStepIndex + 1} / ${simulationSteps.length}`;
+            
+            logMessage(currentStepIndex + 1, stepData.log, stepData.logType || 'normal');
+            
+            if (currentStepIndex === 0) {
+                envelope.style.opacity = 1;
+                await new Promise(r => setTimeout(r, 800)); 
+            } else {
+                await moveEnvelope(stepData.target);
+            }
+            
+            if (stepData.errorNode) {
+                document.getElementById(stepData.errorNode).classList.add('error');
+            }
+            
+            if (!stepData.isFinal) {
+                btnNext.disabled = false;
+            } else {
+                stepIndicator.textContent = "完了";
+            }
+            btnReset.disabled = false;
+        }
+    }
+
+    function resetAll() {
+        document.querySelectorAll('.node').forEach(node => node.classList.remove('error'));
+        document.getElementById('log-area').innerHTML = '';
+        envelope.style.opacity = 0;
+        
+        document.querySelectorAll('.scenario-btn').forEach(btn => {
+            btn.classList.remove('selected');
+            btn.disabled = false;
+        });
+        
+        btnNext.disabled = true;
+        btnNext.classList.remove('highlight');
+        btnReset.disabled = true;
+        stepIndicator.textContent = "未開始";
+    }
+</script>
+
+</body>
+</html>
